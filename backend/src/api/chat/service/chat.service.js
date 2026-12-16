@@ -2,25 +2,77 @@ import db from "../../../../db/db.config.js";
 import { GoogleGenAI } from "@google/genai";
 
 const GEMINI_MODEL = process.env.GEMINI_MODEL_NAME || "gemini-3.5-flash-lite";
+const HISTORY_MESSAGE_LIMIT = Number(process.env.AI_HISTORY_MESSAGE_LIMIT) || 20;
+const MAX_INPUT_TOKENS = Number(process.env.AI_MAX_INPUT_TOKENS) || 50000;
+const MAX_OUTPUT_TOKENS = Number(process.env.AI_MAX_OUTPUT_TOKENS) || 4096;
+const SYSTEM_RESERVED_TOKENS =
+    Number(process.env.AI_SYSTEM_RESERVED_TOKENS) || 2000;
+
+const SYSTEM_INSTRUCTION = `
+You are a helpful assistant that only answers questions related to
+programming, software engineering, computer science, and information
+technology.
+
+If the user asks a question outside these topics, politely explain that
+you specialize in programming and technology topics and encourage them
+to ask a related question.
+`;
 
 const geminiClient = new GoogleGenAI({
     apiKey: process.env.GEMINI_API_KEY,
 });
 
-export const getRecentConversationRows = async (limit = 5) => {
-    const normalizedLimit = Number.parseInt(limit, 10);
+const estimateTokens = (text) =>
+    Math.max(1, Math.ceil(String(text || "").length / 4));
 
+const countTextTokens = async (text) => {
+    try {
+        const result = await geminiClient.models.countTokens({
+            model: GEMINI_MODEL,
+            contents: [{ role: "user", parts: [{ text: String(text || "") }] }],
+        });
+        const count = Number(result.totalTokens);
+        if (Number.isFinite(count) && count >= 0) return count;
+    } catch (error) {
+        // Fallback estimation keeps the request bounded if counting is unavailable.
+    }
+    return estimateTokens(text);
+};
+
+export const getRecentConversationRows = async (
+    limit = 100,
+    visitorId,
+) => {
+    if (!visitorId) {
+        const error = new Error("Anonymous session is required.");
+        error.status = 401;
+        throw error;
+    }
+
+    const normalizedLimit = Number.parseInt(limit, 10);
     const safeLimit =
         Number.isNaN(normalizedLimit) || normalizedLimit <= 0
-            ? 20
+            ? 100
             : normalizedLimit;
 
     const [rows] = await db.execute(
-        "SELECT id, role, content, created_at FROM conversations ORDER BY id DESC LIMIT ?",
-        [safeLimit],
+        `SELECT id, role, content, token_count, created_at
+         FROM conversations
+         WHERE visitor_id = ?
+         ORDER BY id DESC
+         LIMIT ?`,
+        [visitorId, safeLimit],
     );
 
-    return rows.reverse();
+    return {
+        conversations: rows.reverse().map((row) => ({
+            id: row.id,
+            role: row.role,
+            content: row.content,
+            tokenCount: Number(row.token_count || 0),
+            createdAt: row.created_at,
+        })),
+    };
 };
 
 const generateAssistantAnswer = async ({ historyRows, question }) => {
@@ -32,18 +84,9 @@ const generateAssistantAnswer = async ({ historyRows, question }) => {
     const chat = geminiClient.chats.create({
         model: GEMINI_MODEL,
         config: {
-            maxOutputTokens: 1024,
+            maxOutputTokens: MAX_OUTPUT_TOKENS,
             temperature: 0.5,
-            // dttial yehone asgebi
-            systemInstruction: `
-      You are a helpful assistant that only answers questions related to
-      programming, software engineering, computer science, and information
-      technology.
-
-      If the user asks a question outside these topics, politely explain that
-      you specialize in programming and technology topics and encourage them
-      to ask a related question.
-    `,
+            systemInstruction: SYSTEM_INSTRUCTION,
         },
         history: formattedHistory,
     });
@@ -52,18 +95,18 @@ const generateAssistantAnswer = async ({ historyRows, question }) => {
         message: question,
     });
 
-    console.log(result.usageMetadata.totalTokenCount);
-
     return {
         text: result.text,
-        totalTokens: result.usageMetadata.totalTokenCount,
     };
 };
 
-const getMessageById = async (messageId) => {
+const getMessageById = async (messageId, visitorId) => {
     const [rows] = await db.execute(
-        "SELECT id, role, content, token_count, created_at FROM conversations WHERE id = ? LIMIT 1",
-        [messageId],
+        `SELECT id, role, content, token_count, created_at
+         FROM conversations
+         WHERE id = ? AND visitor_id = ?
+         LIMIT 1`,
+        [messageId, visitorId],
     );
 
     if (!rows[0]) return null;
@@ -73,47 +116,94 @@ const getMessageById = async (messageId) => {
         role: rows[0].role,
         content: rows[0].content,
         tokenCount: Number(rows[0].token_count || 0),
-        created_at: rows[0].created_at,
+        createdAt: rows[0].created_at,
     };
 };
 
 export async function createConversationService(conversationData) {
-    try {
-        const { question } = conversationData;
+    let insertedUserMessageId = null;
+    let insertedAssistantMessageId = null;
 
-        // Validation
+    try {
+        const { question, visitorId } = conversationData;
+
         if (!question || !question.trim()) {
             const error = new Error("Question is required");
             error.status = 400;
             throw error;
         }
 
-        // Get the recent conversation history
-        const historyRows = await getRecentConversationRows(5);
+        if (!visitorId) {
+            const error = new Error("Anonymous session is required.");
+            error.status = 401;
+            throw error;
+        }
 
-        // Insert the user's question into the database
-        const [result] = await db.execute(
-            'INSERT INTO conversations(content, role) VALUES (?, "user")',
-            [question],
+        const trimmedQuestion = question.trim();
+        if (trimmedQuestion.length > 12000) {
+            const error = new Error("Question is too long.");
+            error.status = 400;
+            throw error;
+        }
+
+        const recentResult = await getRecentConversationRows(
+            HISTORY_MESSAGE_LIMIT,
+            visitorId,
+        );
+        const questionTokens = await countTextTokens(trimmedQuestion);
+        const systemTokens = await countTextTokens(SYSTEM_INSTRUCTION);
+
+        const availableHistoryTokens = Math.max(
+            0,
+            MAX_INPUT_TOKENS -
+                Math.max(SYSTEM_RESERVED_TOKENS, systemTokens) -
+                questionTokens -
+                MAX_OUTPUT_TOKENS,
         );
 
-        // Generate the assistant's answer using Gemini
-        const { text, totalTokens } = await generateAssistantAnswer({
+        const historyRows = [];
+        let usedHistoryTokens = 0;
+        for (const row of [...recentResult.conversations].reverse()) {
+            const rowTokens = await countTextTokens(row.content);
+            if (usedHistoryTokens + rowTokens <= availableHistoryTokens) {
+                historyRows.unshift(row);
+                usedHistoryTokens += rowTokens;
+            }
+        }
+
+        const [result] = await db.execute(
+            `INSERT INTO conversations(role, content, token_count, visitor_id)
+             VALUES ("user", ?, ?, ?)`,
+            [trimmedQuestion, questionTokens, visitorId],
+        );
+        insertedUserMessageId = result.insertId;
+
+        const { text } = await generateAssistantAnswer({
             historyRows,
-            question,
+            question: trimmedQuestion,
         });
 
-        // Insert Gemini's answer into the database
-        const [createAssistantMessageResult] = await db.execute(
-            "INSERT INTO conversations(role, content, token_count) VALUES (?, ?, ?)",
-            ["assistant", text, totalTokens],
+        if (!text || !text.trim()) {
+            const error = new Error("Gemini returned an empty response.");
+            error.status = 502;
+            throw error;
+        }
+
+        const assistantTokens = await countTextTokens(text);
+        const [assistantResult] = await db.execute(
+            `INSERT INTO conversations(role, content, token_count, visitor_id)
+             VALUES ("assistant", ?, ?, ?)`,
+            [text.trim(), assistantTokens, visitorId],
         );
+        insertedAssistantMessageId = assistantResult.insertId;
 
-        // Get both saved messages by their IDs
-        const userConversation = await getMessageById(result.insertId);
-
+        const userConversation = await getMessageById(
+            insertedUserMessageId,
+            visitorId,
+        );
         const assistantConversation = await getMessageById(
-            createAssistantMessageResult.insertId,
+            assistantResult.insertId,
+            visitorId,
         );
 
         return {
@@ -121,6 +211,41 @@ export async function createConversationService(conversationData) {
             assistantConversation,
         };
     } catch (error) {
+        if (insertedAssistantMessageId) {
+            try {
+                await db.execute(
+                    "DELETE FROM conversations WHERE id = ? AND visitor_id = ?",
+                    [insertedAssistantMessageId, conversationData.visitorId],
+                );
+            } catch (cleanupError) {
+                error.recoveryError = cleanupError.message;
+            }
+        }
+
+        if (insertedUserMessageId) {
+            try {
+                await db.execute(
+                    "DELETE FROM conversations WHERE id = ? AND visitor_id = ?",
+                    [insertedUserMessageId, conversationData.visitorId],
+                );
+            } catch (cleanupError) {
+                error.recoveryError = cleanupError.message;
+            }
+        }
+
+        if (!error.status) {
+            const message = String(error.message || "").toLowerCase();
+            error.status =
+                error.statusCode === 401 ||
+                error.statusCode === 403 ||
+                error.code === 401 ||
+                error.code === 403 ||
+                message.includes("gemini") ||
+                message.includes("api") ||
+                message.includes("permission denied")
+                    ? 502
+                    : 500;
+        }
         throw error;
     }
 }

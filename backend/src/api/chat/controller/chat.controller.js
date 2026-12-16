@@ -7,11 +7,14 @@ export async function createConversationController(req, res, next) {
     try {
         const { question } = req.body;
 
-        const result = await createConversationService({ question });
+        const result = await createConversationService({
+            question,
+            visitorId: req.session.visitorId,
+        });
 
         res.status(201).json({
             success: true,
-            message: "conversation created successfully",
+            message: "Conversation created successfully.",
             data: result,
         });
     } catch (error) {
@@ -21,11 +24,14 @@ export async function createConversationController(req, res, next) {
 
 export async function getConversationController(req, res, next) {
     try {
-        const result = await getRecentConversationRows(100);
+        const result = await getRecentConversationRows(
+            100,
+            req.session.visitorId,
+        );
 
         res.status(200).json({
             success: true,
-            message: "conversation fetched successfully",
+            message: "Conversations fetched successfully.",
             data: result,
         });
     } catch (error) {

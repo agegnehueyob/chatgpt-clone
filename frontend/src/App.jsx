@@ -6,7 +6,9 @@ import MessageList from "./components/MessageList/MessageList";
 import ChatInput from "./components/ChatInput/ChatInput";
 import "./App.css";
 
-const API_BASE_URL = "http://localhost:3777/api";
+const API_BASE_URL =
+    import.meta.env.VITE_API_BASE_URL || "http://localhost:3777/api";
+axios.defaults.withCredentials = true;
 
 function App() {
     const [conversations, setConversations] = useState([]);
@@ -31,7 +33,7 @@ function App() {
                 `${API_BASE_URL}/chat/conversations`,
             );
             if (response.data.success) {
-                setConversations(response.data.data);
+                setConversations(response.data.data.conversations);
             }
         } catch (error) {
             console.error("Error fetching conversations:", error);
