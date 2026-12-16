@@ -7,7 +7,7 @@ import mainRouter from "./src/api/main.routes.js";
 import cors from "cors";
 import session from "express-session";
 import MySQLSession from "express-mysql-session";
-import rateLimit from "express-rate-limit";
+import { rateLimit } from "express-rate-limit";
 import helmet from "helmet";
 import { errorHandler } from "./src/middleware/error.handler.js";
 
