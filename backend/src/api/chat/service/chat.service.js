@@ -2,7 +2,8 @@ import db from "../../../../db/db.config.js";
 import { GoogleGenAI } from "@google/genai";
 
 const GEMINI_MODEL = process.env.GEMINI_MODEL_NAME || "gemini-3.5-flash-lite";
-const HISTORY_MESSAGE_LIMIT = Number(process.env.AI_HISTORY_MESSAGE_LIMIT) || 20;
+const HISTORY_MESSAGE_LIMIT =
+    Number(process.env.AI_HISTORY_MESSAGE_LIMIT) || 20;
 const MAX_INPUT_TOKENS = Number(process.env.AI_MAX_INPUT_TOKENS) || 50000;
 const MAX_OUTPUT_TOKENS = Number(process.env.AI_MAX_OUTPUT_TOKENS) || 4096;
 const SYSTEM_RESERVED_TOKENS =
@@ -22,6 +23,36 @@ const geminiClient = new GoogleGenAI({
     apiKey: process.env.GEMINI_API_KEY,
 });
 
+// Gemini retry configuration
+const MAX_GEMINI_ATTEMPTS = 3;
+const RETRY_DELAYS = [1000, 2000];
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const isRetryableGeminiError = (error) => {
+    const status = Number(error?.status ?? error?.statusCode ?? error?.code);
+
+    const retryableStatuses = [408, 429, 500, 502, 503, 504];
+
+    if (retryableStatuses.includes(status)) {
+        return true;
+    }
+
+    const code = String(error?.code || "").toUpperCase();
+
+    const retryableCodes = [
+        "UNAVAILABLE",
+        "RESOURCE_EXHAUSTED",
+        "DEADLINE_EXCEEDED",
+        "INTERNAL",
+        "ECONNRESET",
+        "ETIMEDOUT",
+        "EAI_AGAIN",
+    ];
+
+    return retryableCodes.includes(code);
+};
+
 const estimateTokens = (text) =>
     Math.max(1, Math.ceil(String(text || "").length / 4));
 
@@ -31,18 +62,18 @@ const countTextTokens = async (text) => {
             model: GEMINI_MODEL,
             contents: [{ role: "user", parts: [{ text: String(text || "") }] }],
         });
+
         const count = Number(result.totalTokens);
+
         if (Number.isFinite(count) && count >= 0) return count;
     } catch (error) {
         // Fallback estimation keeps the request bounded if counting is unavailable.
     }
+
     return estimateTokens(text);
 };
 
-export const getRecentConversationRows = async (
-    limit = 100,
-    visitorId,
-) => {
+export const getRecentConversationRows = async (limit = 100, visitorId) => {
     if (!visitorId) {
         const error = new Error("Anonymous session is required.");
         error.status = 401;
@@ -50,6 +81,7 @@ export const getRecentConversationRows = async (
     }
 
     const normalizedLimit = Number.parseInt(limit, 10);
+
     const safeLimit =
         Number.isNaN(normalizedLimit) || normalizedLimit <= 0
             ? 100
@@ -81,23 +113,43 @@ const generateAssistantAnswer = async ({ historyRows, question }) => {
         parts: [{ text: row.content }],
     }));
 
-    const chat = geminiClient.chats.create({
-        model: GEMINI_MODEL,
-        config: {
-            maxOutputTokens: MAX_OUTPUT_TOKENS,
-            temperature: 0.5,
-            systemInstruction: SYSTEM_INSTRUCTION,
-        },
-        history: formattedHistory,
-    });
+    for (let attempt = 1; attempt <= MAX_GEMINI_ATTEMPTS; attempt++) {
+        try {
+            const chat = geminiClient.chats.create({
+                model: GEMINI_MODEL,
+                config: {
+                    maxOutputTokens: MAX_OUTPUT_TOKENS,
+                    temperature: 0.5,
+                    systemInstruction: SYSTEM_INSTRUCTION,
+                },
+                history: formattedHistory,
+            });
 
-    const result = await chat.sendMessage({
-        message: question,
-    });
+            const result = await chat.sendMessage({
+                message: question,
+            });
 
-    return {
-        text: result.text,
-    };
+            return {
+                text: result.text,
+            };
+        } catch (error) {
+            const shouldRetry =
+                isRetryableGeminiError(error) && attempt < MAX_GEMINI_ATTEMPTS;
+
+            if (!shouldRetry) {
+                throw error;
+            }
+
+            const delay = RETRY_DELAYS[attempt - 1];
+
+            console.warn(
+                `Gemini request failed (attempt ${attempt}/${MAX_GEMINI_ATTEMPTS}). ` +
+                    `Retrying in ${delay}ms...`,
+            );
+
+            await sleep(delay);
+        }
+    }
 };
 
 const getMessageById = async (messageId, visitorId) => {
@@ -140,6 +192,7 @@ export async function createConversationService(conversationData) {
         }
 
         const trimmedQuestion = question.trim();
+
         if (trimmedQuestion.length > 12000) {
             const error = new Error("Question is too long.");
             error.status = 400;
@@ -150,6 +203,7 @@ export async function createConversationService(conversationData) {
             HISTORY_MESSAGE_LIMIT,
             visitorId,
         );
+
         const questionTokens = await countTextTokens(trimmedQuestion);
         const systemTokens = await countTextTokens(SYSTEM_INSTRUCTION);
 
@@ -163,8 +217,10 @@ export async function createConversationService(conversationData) {
 
         const historyRows = [];
         let usedHistoryTokens = 0;
+
         for (const row of [...recentResult.conversations].reverse()) {
             const rowTokens = await countTextTokens(row.content);
+
             if (usedHistoryTokens + rowTokens <= availableHistoryTokens) {
                 historyRows.unshift(row);
                 usedHistoryTokens += rowTokens;
@@ -176,6 +232,7 @@ export async function createConversationService(conversationData) {
              VALUES ("user", ?, ?, ?)`,
             [trimmedQuestion, questionTokens, visitorId],
         );
+
         insertedUserMessageId = result.insertId;
 
         const { text } = await generateAssistantAnswer({
@@ -190,17 +247,20 @@ export async function createConversationService(conversationData) {
         }
 
         const assistantTokens = await countTextTokens(text);
+
         const [assistantResult] = await db.execute(
             `INSERT INTO conversations(role, content, token_count, visitor_id)
              VALUES ("assistant", ?, ?, ?)`,
             [text.trim(), assistantTokens, visitorId],
         );
+
         insertedAssistantMessageId = assistantResult.insertId;
 
         const userConversation = await getMessageById(
             insertedUserMessageId,
             visitorId,
         );
+
         const assistantConversation = await getMessageById(
             assistantResult.insertId,
             visitorId,
@@ -235,6 +295,7 @@ export async function createConversationService(conversationData) {
 
         if (!error.status) {
             const message = String(error.message || "").toLowerCase();
+
             error.status =
                 error.statusCode === 401 ||
                 error.statusCode === 403 ||
@@ -246,6 +307,7 @@ export async function createConversationService(conversationData) {
                     ? 502
                     : 500;
         }
+
         throw error;
     }
 }
