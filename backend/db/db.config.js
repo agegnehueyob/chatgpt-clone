@@ -1,5 +1,4 @@
 import mysql from "mysql2/promise";
-import fs from "fs";
 
 const isProduction = process.env.NODE_ENV === "production";
 
@@ -12,7 +11,7 @@ const db = mysql.createPool({
 
     ...(isProduction && {
         ssl: {
-            ca: fs.readFileSync(process.env.DB_SSL_CA, "utf8"),
+            minVersion: "TLSv1.2",
         },
     }),
 
