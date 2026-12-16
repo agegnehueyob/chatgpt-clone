@@ -60,12 +60,19 @@ const countTextTokens = async (text) => {
     try {
         const result = await geminiClient.models.countTokens({
             model: GEMINI_MODEL,
-            contents: [{ role: "user", parts: [{ text: String(text || "") }] }],
+            contents: [
+                {
+                    role: "user",
+                    parts: [{ text: String(text || "") }],
+                },
+            ],
         });
 
         const count = Number(result.totalTokens);
 
-        if (Number.isFinite(count) && count >= 0) return count;
+        if (Number.isFinite(count) && count >= 0) {
+            return count;
+        }
     } catch (error) {
         // Fallback estimation keeps the request bounded if counting is unavailable.
     }
@@ -73,6 +80,7 @@ const countTextTokens = async (text) => {
     return estimateTokens(text);
 };
 
+// Fetch recent conversations
 export const getRecentConversationRows = async (limit = 100, visitorId) => {
     if (!visitorId) {
         const error = new Error("Anonymous session is required.");
@@ -83,17 +91,19 @@ export const getRecentConversationRows = async (limit = 100, visitorId) => {
     const normalizedLimit = Number.parseInt(limit, 10);
 
     const safeLimit =
-        Number.isNaN(normalizedLimit) || normalizedLimit <= 0
-            ? 100
-            : normalizedLimit;
+        Number.isSafeInteger(normalizedLimit) && normalizedLimit > 0
+            ? Math.min(normalizedLimit, 100)
+            : 100;
 
-    const [rows] = await db.execute(
+    // Use a validated integer directly in LIMIT for TiDB compatibility.
+    // visitorId remains parameterized.
+    const [rows] = await db.query(
         `SELECT id, role, content, token_count, created_at
          FROM conversations
          WHERE visitor_id = ?
          ORDER BY id DESC
-         LIMIT ?`,
-        [visitorId, safeLimit],
+         LIMIT ${safeLimit}`,
+        [visitorId],
     );
 
     return {
@@ -107,6 +117,7 @@ export const getRecentConversationRows = async (limit = 100, visitorId) => {
     };
 };
 
+// Generate assistant response using Gemini
 const generateAssistantAnswer = async ({ historyRows, question }) => {
     const formattedHistory = historyRows.map((row) => ({
         role: row.role === "assistant" ? "model" : "user",
@@ -152,6 +163,7 @@ const generateAssistantAnswer = async ({ historyRows, question }) => {
     }
 };
 
+// Fetch a specific message
 const getMessageById = async (messageId, visitorId) => {
     const [rows] = await db.execute(
         `SELECT id, role, content, token_count, created_at
@@ -161,7 +173,9 @@ const getMessageById = async (messageId, visitorId) => {
         [messageId, visitorId],
     );
 
-    if (!rows[0]) return null;
+    if (!rows[0]) {
+        return null;
+    }
 
     return {
         id: rows[0].id,
@@ -172,6 +186,7 @@ const getMessageById = async (messageId, visitorId) => {
     };
 };
 
+// Create a new conversation
 export async function createConversationService(conversationData) {
     let insertedUserMessageId = null;
     let insertedAssistantMessageId = null;
