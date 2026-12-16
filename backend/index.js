@@ -46,12 +46,14 @@ if (isProduction) {
 // MySQL session store
 const MySQLStore = MySQLSession(session);
 
-const sessionStore = new MySQLStore({
-    ...databaseConfig,
-    createDatabaseTable: true,
-    clearExpired: true,
-    checkExpirationInterval: 15 * 60 * 1000,
-});
+const sessionStore = new MySQLStore(
+    {
+        createDatabaseTable: true,
+        clearExpired: true,
+        checkExpirationInterval: 15 * 60 * 1000,
+    },
+    db,
+);
 
 // Session configuration
 const sessionMaxAge =
