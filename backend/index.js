@@ -1,9 +1,8 @@
 import "dotenv/config";
 
 import crypto from "node:crypto";
-import fs from "node:fs";
 import express from "express";
-import db from "./db/db.config.js";
+import db, { databaseConfig } from "./db/db.config.js";
 import mainRouter from "./src/api/main.routes.js";
 import cors from "cors";
 import session from "express-session";
@@ -48,18 +47,7 @@ if (isProduction) {
 const MySQLStore = MySQLSession(session);
 
 const sessionStore = new MySQLStore({
-    host: process.env.DB_HOST || "localhost",
-    port: Number(process.env.DB_PORT) || 3306,
-    user: process.env.DB_USER,
-    password: process.env.DB_PASSWORD,
-    database: process.env.DB_DATABASE,
-
-    ...(isProduction && {
-        ssl: {
-            ca: fs.readFileSync(process.env.DB_SSL_CA, "utf8"),
-        },
-    }),
-
+    ...databaseConfig,
     createDatabaseTable: true,
     clearExpired: true,
     checkExpirationInterval: 15 * 60 * 1000,
@@ -156,9 +144,16 @@ async function startServer() {
 
         app.listen(PORT, () => {
             console.log(`Server is running on port ${PORT}`);
+            console.log(
+                `Database: ${
+                    process.env.DATABASE_PROVIDER === "tidb"
+                        ? "TiDB Cloud"
+                        : "Local MySQL"
+                }`,
+            );
         });
     } catch (error) {
-        console.log("Error running server:", error);
+        console.error("Error running server:", error);
         process.exit(1);
     }
 }
