@@ -4,6 +4,7 @@
   max-width: 800px;
   margin: 0 auto;
   width: 100%;
+  min-width: 0;
   gap: 16px;
 }
 
@@ -36,7 +37,9 @@
   font-size: 15px;
   line-height: 1.6;
   max-width: 80%;
+  min-width: 0;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .message.assistant .content {
@@ -51,6 +54,7 @@
   font-family: inherit;
   line-height: 1.6;
   color: var(--text-primary);
+  min-width: 0;
 }
 
 .markdownBody p {
@@ -139,6 +143,7 @@
   background-color: #0d0d0d;
   border-radius: 6px;
   margin-bottom: 16px;
+  max-width: 100%;
 }
 
 .markdownBody pre code {
@@ -151,4 +156,15 @@
   word-wrap: normal;
   background-color: transparent;
   border: 0;
+}
+
+@media (max-width: 600px) {
+  .message {
+    padding: 0 12px;
+    gap: 10px;
+  }
+
+  .message.user .content {
+    max-width: calc(100% - 40px);
+  }
 }

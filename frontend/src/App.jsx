@@ -13,6 +13,9 @@ axios.defaults.withCredentials = true;
 function App() {
     const [conversations, setConversations] = useState([]);
     const [isLoading, setIsLoading] = useState(false);
+    const [isSidebarOpen, setIsSidebarOpen] = useState(
+        () => window.matchMedia("(min-width: 769px)").matches,
+    );
     const messagesEndRef = useRef(null);
 
     const scrollToBottom = () => {
@@ -93,10 +96,24 @@ function App() {
 
     return (
         <div className="app">
-            <Sidebar />
+            <Sidebar
+                isOpen={isSidebarOpen}
+                onClose={() => setIsSidebarOpen(false)}
+            />
+            {isSidebarOpen && (
+                <button
+                    className="sidebarBackdrop"
+                    type="button"
+                    aria-label="Close navigation menu"
+                    onClick={() => setIsSidebarOpen(false)}
+                />
+            )}
 
             <main className="chat">
-                <ChatHeader />
+                <ChatHeader
+                    isSidebarOpen={isSidebarOpen}
+                    onMenuClick={() => setIsSidebarOpen((open) => !open)}
+                />
 
                 <MessageList
                     conversations={conversations}

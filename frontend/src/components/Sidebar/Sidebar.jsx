@@ -10,16 +10,24 @@ import {
 } from 'lucide-react';
 import styles from './Sidebar.module.css';
 
-export default function Sidebar() {
+export default function Sidebar({ isOpen, onClose }) {
   return (
-    <aside className={styles.sidebar}>
+    <aside
+      className={`${styles.sidebar} ${isOpen ? styles.sidebarOpen : styles.sidebarClosed}`}
+      aria-hidden={!isOpen}
+    >
       <div className={styles.header}>
         <div className={styles.logo}>
-          <div className={styles.iconBtn}>
+          <button
+            className={styles.iconBtn}
+            type='button'
+            aria-label='Close sidebar'
+            onClick={onClose}
+          >
             <PanelLeftClose size={20} />
-          </div>
+          </button>
         </div>
-        <button className={styles.iconBtn}>
+        <button className={styles.iconBtn} type='button' aria-label='New chat'>
           <MessageSquare size={20} />
         </button>
       </div>
