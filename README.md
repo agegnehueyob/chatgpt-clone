@@ -110,7 +110,3 @@ Never commit your `.env` files or API credentials to GitHub.
   Full-Stack | Developer Computer Engineer
 
 [GitHub](https://github.com/agegnehueob)
-
----
-
-⭐ If you like this project, consider giving it a star!
